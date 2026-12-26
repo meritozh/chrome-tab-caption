@@ -33,7 +33,7 @@ import { createActivityLog } from '../shared/activity-log.js';
 import { groupTabsOnDemand } from './grouping.js';
 import { formatOrganizeCancelMessage } from '../shared/organize-cancel.js';
 import { runSearchQuery } from './search.js';
-import { maybeReclaim, recallStack, exportOrDiscardStacks } from './stacks.js';
+import { maybeReclaim, recallStack, deleteStack, exportOrDiscardStacks } from './stacks.js';
 import { runAutoDedupe } from './dedupe.js';
 import { buildOverflowPending } from '../shared/reclaim-policy.js';
 import { createTabActivityStore } from '../shared/tab-activity.js';
@@ -929,6 +929,18 @@ function onMessage(message, sender, sendResponse) {
           stackStore,
           topicCache,
           windowId,
+          overflowPending,
+          setOverflowPending,
+        });
+        sendResponse(result);
+        break;
+      }
+      case MSG.DELETE_STACK: {
+        const stackId = String(message.stackId ?? '');
+        const result = await deleteStack(stackId, {
+          stackStore,
+          overflowPending,
+          setOverflowPending,
         });
         sendResponse(result);
         break;

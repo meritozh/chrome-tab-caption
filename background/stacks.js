@@ -327,6 +327,85 @@ function excessCap(openCount, maxOpenTabs) {
 }
 
 /**
+ * Reconcile overflowPending after removing a single record (delete or recall).
+ * @param {StackRecordStore} store
+ * @param {object | null | undefined} overflowPending
+ * @param {(pending: object | null) => Promise<void> | void} [setOverflowPending]
+ */
+async function reconcileOverflowAfterRemoval(store, overflowPending, setOverflowPending) {
+  if (!overflowPending?.needsUserAction) {
+    return overflowPending ?? null;
+  }
+  const blocked = Math.max(0, Number(overflowPending.blocked) || 0);
+  if (store.size > store.maxSize) {
+    const next = buildOverflowPending({
+      size: store.size,
+      maxSize: store.maxSize,
+      blockedIncoming: blocked,
+      reason: overflowPending.reason === 'over_capacity' ? 'over_capacity' : undefined,
+    });
+    await setOverflowPending?.(next);
+    broadcastStacksOverflow(next);
+    return next;
+  }
+  const stillBlocked = blocked > 0 && store.size >= store.maxSize;
+  if (!stillBlocked) {
+    await setOverflowPending?.(null);
+    broadcastStacksOverflow({
+      needsUserAction: false,
+      cleared: true,
+      stackSize: store.maxSize,
+      stackCount: store.size,
+    });
+    return null;
+  }
+  const next = buildOverflowPending({
+    size: store.size,
+    maxSize: store.maxSize,
+    blockedIncoming: blocked,
+    reason: overflowPending.reason || 'at_capacity',
+  });
+  await setOverflowPending?.(next);
+  broadcastStacksOverflow(next);
+  return next;
+}
+
+/**
+ * Permanently delete a single stacked tab record (without opening a tab).
+ * @param {string} stackId
+ * @param {object} [opts]
+ * @param {StackRecordStore} opts.stackStore
+ * @param {object | null} [opts.overflowPending]
+ * @param {(pending: object | null) => Promise<void> | void} [opts.setOverflowPending]
+ * @param {typeof chrome.storage} [opts.storage]
+ */
+export async function deleteStack(stackId, opts = {}) {
+  const store = opts.stackStore;
+  if (!store) {
+    return { ok: false, error: 'stack store unavailable' };
+  }
+  const id = String(stackId || '');
+  const removed = store.remove(id);
+  if (!removed) {
+    return { ok: false, error: `unknown stackId: ${id}` };
+  }
+  await persistStackRecords(store, opts.storage);
+  const nextOverflowPending = await reconcileOverflowAfterRemoval(
+    store,
+    opts.overflowPending,
+    opts.setOverflowPending,
+  );
+  return {
+    ok: true,
+    stub: false,
+    stackId: id,
+    deleted: removed,
+    stackCount: store.size,
+    overflowPending: nextOverflowPending,
+  };
+}
+
+/**
  * Recall a stacked tab: create URL + restore group from StackRecord / topic cache.
  * Prefers the caller's window (single-window Organize end state).
  * @param {string} stackId
@@ -335,6 +414,8 @@ function excessCap(openCount, maxOpenTabs) {
  * @param {TopicCacheLru} [opts.topicCache]
  * @param {number} [opts.windowId]
  * @param {typeof chrome.tabs} [opts.tabsApi]
+ * @param {object | null} [opts.overflowPending]
+ * @param {(pending: object | null) => Promise<void> | void} [opts.setOverflowPending]
  */
 export async function recallStack(stackId, opts = {}) {
   const store = opts.stackStore;
@@ -419,6 +500,11 @@ export async function recallStack(stackId, opts = {}) {
 
   store.remove(id);
   await persistStackRecords(store);
+  await reconcileOverflowAfterRemoval(
+    store,
+    opts.overflowPending,
+    opts.setOverflowPending,
+  );
 
   return {
     ok: true,

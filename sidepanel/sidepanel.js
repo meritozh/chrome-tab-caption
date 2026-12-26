@@ -1304,20 +1304,75 @@ document.getElementById('btn-stacks-discard')?.addEventListener('click', () => {
   resolveStacksOverflow('discard');
 });
 
+/** Stack ids with an in-flight recall/delete so rapid clicks do not double-fire. */
+/** @type {Set<string>} */
+const pendingStackIds = new Set();
+
+/**
+ * Drop a recalled/deleted stackId from an active search filter and update empty state.
+ * @param {string} stackId
+ */
+function pruneFilteredStackId(stackId) {
+  if (!filteredStackIds) return;
+  filteredStackIds = filteredStackIds.filter((id) => id !== stackId);
+  if (
+    activeStacksFilterQuery &&
+    !flatSearchHits.length &&
+    !filteredStackIds.length &&
+    searchResults
+  ) {
+    searchResults.hidden = false;
+    searchResults.innerHTML = `<p class="sp-muted">${escapeHtml(
+      tt('search.noMatches', { query: activeStacksFilterQuery }),
+    )}</p>`;
+  }
+}
+
 async function recallStackById(stackId, title) {
-  const res = await sendToBackground(MSG.RECALL_STACK, { stackId }).catch((err) => ({
-    ok: false,
-    error: String(err),
-  }));
-  setStacksStatus(
-    res?.ok
-      ? tt('stacks.recalled', {
-          title: title || stackId,
-          group: res.groupRestore?.restored ? tt('search.groupRestored') : '',
-        })
-      : res?.error || tt('stacks.recallFailed'),
-  );
-  if (res?.ok) await refreshStacks();
+  if (pendingStackIds.has(stackId)) return;
+  pendingStackIds.add(stackId);
+  try {
+    const res = await sendToBackground(MSG.RECALL_STACK, { stackId }).catch((err) => ({
+      ok: false,
+      error: String(err),
+    }));
+    setStacksStatus(
+      res?.ok
+        ? tt('stacks.recalled', {
+            title: title || stackId,
+            group: res.groupRestore?.restored ? tt('search.groupRestored') : '',
+          })
+        : res?.error || tt('stacks.recallFailed'),
+    );
+    if (res?.ok) {
+      pruneFilteredStackId(stackId);
+      await refreshStacks();
+    }
+  } finally {
+    pendingStackIds.delete(stackId);
+  }
+}
+
+async function deleteStackById(stackId, title) {
+  if (pendingStackIds.has(stackId)) return;
+  pendingStackIds.add(stackId);
+  try {
+    const res = await sendToBackground(MSG.DELETE_STACK, { stackId }).catch((err) => ({
+      ok: false,
+      error: String(err),
+    }));
+    setStacksStatus(
+      res?.ok
+        ? tt('stacks.deleted', { title: title || stackId })
+        : res?.error || tt('stacks.deleteFailed'),
+    );
+    if (res?.ok) {
+      pruneFilteredStackId(stackId);
+      await refreshStacks();
+    }
+  } finally {
+    pendingStackIds.delete(stackId);
+  }
 }
 
 /** Fixed row height for virtual Stacks cards (matches --stack-row). */
@@ -1357,15 +1412,51 @@ function resolveStackIconUrl(stack) {
 }
 
 /**
+ * Crisp 16x16 stroke trash icon for stack row delete action.
+ * @returns {SVGSVGElement}
+ */
+function createTrashIcon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.5');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const paths = [
+    'M2.75 4.25h10.5',
+    'M6 4.25V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.25',
+    'M4.25 4.25 4.9 12.6a1.25 1.25 0 0 0 1.25 1.15h3.7a1.25 1.25 0 0 0 1.25-1.15l.65-8.35',
+    'M6.75 7.25v3.5',
+    'M9.25 7.25v3.5',
+  ];
+  for (const d of paths) {
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', d);
+    svg.appendChild(path);
+  }
+  return svg;
+}
+
+/**
  * @param {object} stack
- * @returns {HTMLButtonElement}
+ * @returns {HTMLDivElement}
  */
 function renderStackCard(stack) {
+  const stackId = String(stack.id || '');
+  const displayTitle = stack.title || stack.url || tt('stacks.untitled');
+
+  const row = document.createElement('div');
+  row.className = 'sp-stack-row';
+  row.dataset.stackId = stackId;
+
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'sp-stack-card';
   // Keep native button semantics — do not override with role=listitem.
-  btn.dataset.stackId = String(stack.id || '');
+  btn.dataset.stackId = stackId;
   btn.title = tt('stacks.recallTitle');
 
   const iconUrl = resolveStackIconUrl(stack);
@@ -1396,14 +1487,24 @@ function renderStackCard(stack) {
   text.className = 'sp-stack-text';
   const title = document.createElement('span');
   title.className = 'sp-stack-title';
-  title.textContent = stack.title || stack.url || tt('stacks.untitled');
+  title.textContent = displayTitle;
   const topic = document.createElement('span');
   topic.className = 'sp-stack-topic';
   topic.textContent = stack.topicLabel || stack.groupTitle || tt('stacks.noTopic');
   text.append(title, topic);
 
   btn.append(img, fallback, text);
-  return btn;
+
+  const delBtn = document.createElement('button');
+  delBtn.type = 'button';
+  delBtn.className = 'sp-stack-delete';
+  delBtn.dataset.stackId = stackId;
+  delBtn.title = tt('stacks.deleteTitle');
+  delBtn.setAttribute('aria-label', tt('stacks.deleteAria', { title: displayTitle }));
+  delBtn.append(createTrashIcon());
+
+  row.append(btn, delBtn);
+  return row;
 }
 
 const stacksViewport = document.getElementById('stacks-viewport');
@@ -1486,8 +1587,23 @@ async function refreshStacks() {
 }
 
 stacksViewport?.addEventListener('click', (e) => {
+  const target = e.target instanceof Element ? e.target : null;
+  if (!target) return;
+  const delBtn = /** @type {HTMLElement | null} */ (
+    target.closest('.sp-stack-delete')
+  );
+  if (delBtn) {
+    const row = delBtn.closest('.sp-stack-row');
+    const stackId =
+      delBtn.getAttribute('data-stack-id') || row?.getAttribute('data-stack-id');
+    if (!stackId) return;
+    const title =
+      row?.querySelector('.sp-stack-title')?.textContent || stackId;
+    deleteStackById(stackId, title);
+    return;
+  }
   const card = /** @type {HTMLElement | null} */ (
-    e.target instanceof Element ? e.target.closest('.sp-stack-card') : null
+    target.closest('.sp-stack-card')
   );
   if (!card) return;
   const stackId = card.getAttribute('data-stack-id');

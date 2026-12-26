@@ -53,9 +53,14 @@ describe('t', () => {
   });
 });
 
-describe('config defaults for uiLocale + REORGANIZE_TABS', () => {
-  it('exposes uiLocale default and REORGANIZE_TABS message', () => {
+describe('config defaults for uiLocale + REORGANIZE_TABS + DELETE_STACK', () => {
+  it('exposes uiLocale default and stack/reorganize messages', () => {
     assert.equal(DEFAULT_CONFIG.uiLocale, 'en');
     assert.equal(MSG.REORGANIZE_TABS, 'REORGANIZE_TABS');
+    assert.equal(MSG.DELETE_STACK, 'DELETE_STACK');
+    assert.equal(t('en', 'stacks.deleted', { title: 'Docs' }), 'Deleted: Docs');
+    assert.equal(t('zh', 'stacks.deleted', { title: 'Docs' }), '已删除：Docs');
+    assert.equal(t('en', 'stacks.deleteTitle'), 'Delete from stack');
+    assert.equal(t('zh', 'stacks.deleteTitle'), '从堆栈中删除');
   });
 });

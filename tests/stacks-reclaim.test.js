@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { StackRecordStore } from '../shared/stack-records.js';
-import { maybeReclaim, exportOrDiscardStacks, recallStack } from '../background/stacks.js';
+import { maybeReclaim, exportOrDiscardStacks, recallStack, deleteStack } from '../background/stacks.js';
 
 function makeTabsApi(initialTabs) {
   /** @type {Map<number, object>} */
@@ -269,5 +269,110 @@ describe('maybeReclaim integration (mocked tabs)', () => {
     assert.equal(result.tabId != null, true);
     assert.equal(store.getById('stack_1'), null);
     assert.equal(tabsApi._tabs.get(result.tabId)?.url, 'https://recall.test/page');
+  });
+
+  it('deleteStack removes a single record and persists without opening a tab', async () => {
+    const store = new StackRecordStore(10);
+    store.tryPush({
+      id: 'stack_del_1',
+      url: 'https://delete.test/a',
+      title: 'Delete me',
+      reclaimedAt: 10,
+      lastAccessedAt: 10,
+    });
+    store.tryPush({
+      id: 'stack_keep_1',
+      url: 'https://keep.test/b',
+      title: 'Keep me',
+      reclaimedAt: 20,
+      lastAccessedAt: 20,
+    });
+    /** @type {Record<string, unknown>} */
+    const persisted = {};
+    const storage = {
+      local: {
+        async set(obj) {
+          Object.assign(persisted, obj);
+        },
+      },
+    };
+    const result = await deleteStack('stack_del_1', { stackStore: store, storage });
+    assert.equal(result.ok, true);
+    assert.equal(result.stackId, 'stack_del_1');
+    assert.equal(result.deleted?.title, 'Delete me');
+    assert.equal(result.stackCount, 1);
+    assert.equal(store.getById('stack_del_1'), null);
+    assert.ok(store.getById('stack_keep_1'));
+    assert.equal(persisted.stackRecords?.records?.length, 1);
+  });
+
+  it('deleteStack returns error for unknown stackId', async () => {
+    const store = new StackRecordStore(10);
+    const result = await deleteStack('missing_id', { stackStore: store });
+    assert.equal(result.ok, false);
+    assert.match(String(result.error), /unknown stackId/);
+  });
+
+  it('deleteStack clears overflowPending once capacity is freed', async () => {
+    const store = new StackRecordStore(2);
+    store.push({ id: 'a', url: 'https://a.test', title: 'A', reclaimedAt: 1, lastAccessedAt: 1 });
+    store.push({ id: 'b', url: 'https://b.test', title: 'B', reclaimedAt: 2, lastAccessedAt: 2 });
+    let pending = {
+      needsUserAction: true,
+      reason: 'at_capacity',
+      excess: 0,
+      blocked: 1,
+      stackSize: 2,
+      stackCount: 2,
+    };
+    const result = await deleteStack('a', {
+      stackStore: store,
+      overflowPending: pending,
+      setOverflowPending: async (p) => {
+        pending = p;
+      },
+    });
+    assert.equal(result.ok, true);
+    assert.equal(store.size, 1);
+    assert.equal(pending, null);
+    assert.equal(result.overflowPending, null);
+  });
+
+  it('deleteStack updates overflowPending when still over capacity after shrink', async () => {
+    const store = new StackRecordStore(1);
+    store.push({ id: 'a', url: 'https://a.test', title: 'A', reclaimedAt: 1, lastAccessedAt: 1 });
+    store.push({ id: 'b', url: 'https://b.test', title: 'B', reclaimedAt: 2, lastAccessedAt: 2 });
+    store.push({ id: 'c', url: 'https://c.test', title: 'C', reclaimedAt: 3, lastAccessedAt: 3 });
+    let pending = {
+      needsUserAction: true,
+      reason: 'over_capacity',
+      excess: 2,
+      blocked: 0,
+      stackSize: 1,
+      stackCount: 3,
+    };
+    const res1 = await deleteStack('a', {
+      stackStore: store,
+      overflowPending: pending,
+      setOverflowPending: async (p) => {
+        pending = p;
+      },
+    });
+    assert.equal(res1.ok, true);
+    assert.equal(store.size, 2);
+    assert.equal(pending?.needsUserAction, true);
+    assert.equal(pending?.excess, 1);
+    assert.equal(pending?.stackCount, 2);
+
+    const res2 = await deleteStack('b', {
+      stackStore: store,
+      overflowPending: pending,
+      setOverflowPending: async (p) => {
+        pending = p;
+      },
+    });
+    assert.equal(res2.ok, true);
+    assert.equal(store.size, 1);
+    assert.equal(pending, null);
   });
 });

@@ -69,14 +69,30 @@ body {
 
 .opt-primary {
   appearance: none;
-  border: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--brand);
   border-radius: var(--radius);
-  padding: 0.55rem 1rem;
+  padding: 0.5rem 1rem;
   font: inherit;
-  font-weight: 650;
+  font-size: 0.9rem;
+  font-weight: 600;
+  line-height: 1.25;
   cursor: pointer;
   background: var(--brand);
   color: var(--brand-ink);
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.opt-primary:hover {
+  background: #3358d4;
+  border-color: #3358d4;
+}
+
+.opt-primary:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--brand) 30%, transparent);
+  outline-offset: 2px;
 }
 
 .opt-status {
